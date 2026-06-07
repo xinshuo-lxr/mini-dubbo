@@ -1,17 +1,14 @@
 package org.apache.dubbo.spring.boot.annotation;
 
-import java.lang.annotation.Documented;
-import java.lang.annotation.ElementType;
-import java.lang.annotation.Inherited;
-import java.lang.annotation.Retention;
-import java.lang.annotation.RetentionPolicy;
-import java.lang.annotation.Target;
+import java.lang.annotation.*;
 
 /**
  * 标记一个类为 Dubbo 服务提供者。
  * <p>
  * 由 {@link org.apache.dubbo.spring.boot.beans.factory.annotation.ServiceAnnotationPostProcessor}
  * 扫描并注册为 Spring Bean，不需要 @Component。
+ * <p>
+ * 不使用 @Inherited，避免子类意外继承导致重复注册。
  *
  * <pre>
  * &#64;DubboService

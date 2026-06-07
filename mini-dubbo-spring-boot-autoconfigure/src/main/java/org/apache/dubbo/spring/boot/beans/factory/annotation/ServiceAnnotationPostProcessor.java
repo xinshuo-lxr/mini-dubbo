@@ -7,16 +7,19 @@ import org.apache.dubbo.config.ServiceConfig;
 import org.apache.dubbo.spring.boot.annotation.DubboService;
 import org.apache.dubbo.spring.boot.annotation.EnableDubbo;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanCreationException;
-import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.annotation.AnnotatedBeanDefinition;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.beans.factory.support.BeanDefinitionRegistryPostProcessor;
 import org.springframework.beans.factory.support.BeanNameGenerator;
@@ -43,7 +46,7 @@ public class ServiceAnnotationPostProcessor implements BeanDefinitionRegistryPos
 
     private Set<String> packagesToScan;
     private ConfigurableListableBeanFactory beanFactory;
-    private volatile boolean exported = false;
+    private final AtomicBoolean exported = new AtomicBoolean(false);
 
     @Override
     public void setApplicationContext(ApplicationContext applicationContext) throws BeansException {
@@ -81,13 +84,16 @@ public class ServiceAnnotationPostProcessor implements BeanDefinitionRegistryPos
 
     /**
      * 阶段 2：Spring 容器刷新完成后，导出 @DubboService 服务。
+     * 使用 AtomicBoolean 保证只导出一次（防止 parent-child context 重复触发）。
      */
     @Override
     public void onApplicationEvent(ContextRefreshedEvent event) {
-        if (exported || beanFactory == null || packagesToScan == null || packagesToScan.isEmpty()) {
+        if (!exported.compareAndSet(false, true)) {
             return;
         }
-        exported = true;
+        if (beanFactory == null || packagesToScan == null || packagesToScan.isEmpty()) {
+            return;
+        }
 
         ApplicationConfig applicationConfig = getOptionalBean(beanFactory, ApplicationConfig.class);
         RegistryConfig registryConfig = getOptionalBean(beanFactory, RegistryConfig.class);
@@ -161,6 +167,10 @@ public class ServiceAnnotationPostProcessor implements BeanDefinitionRegistryPos
         return packages;
     }
 
+    /**
+     * 确定服务接口类：优先用注解的 interfaceClass。
+     * 自动检测时，过滤掉 java/javax 开头的接口，如果剩余多个非 JDK 接口则抛异常要求显式指定。
+     */
     private Class<?> resolveInterfaceClass(DubboService annotation, Class<?> implClass) {
         if (annotation.interfaceClass() != void.class) {
             return annotation.interfaceClass();
@@ -171,15 +181,35 @@ public class ServiceAnnotationPostProcessor implements BeanDefinitionRegistryPos
                     "@DubboService 标注的类 " + implClass.getName() + " 没有实现任何接口，"
                             + "请通过 interfaceClass 属性指定服务接口");
         }
+        List<Class<?>> nonJdkInterfaces = new ArrayList<>();
         for (Class<?> iface : interfaces) {
             String name = iface.getName();
             if (!name.startsWith("java.") && !name.startsWith("javax.")) {
-                return iface;
+                nonJdkInterfaces.add(iface);
             }
         }
-        return interfaces[0];
+        if (nonJdkInterfaces.size() == 1) {
+            return nonJdkInterfaces.get(0);
+        }
+        if (nonJdkInterfaces.isEmpty()) {
+            return interfaces[0];
+        }
+        // 多个非 JDK 接口，无法自动确定
+        StringBuilder sb = new StringBuilder();
+        for (Class<?> iface : nonJdkInterfaces) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(iface.getName());
+        }
+        throw new BeanCreationException(
+                "@DubboService 标注的类 " + implClass.getName() + " 实现了多个非 JDK 接口 [" + sb + "]，"
+                        + "请通过 interfaceClass 属性显式指定服务接口");
     }
 
+    /**
+     * 从容器获取指定类型的 Bean，不存在时返回 null。
+     */
     private <T> T getOptionalBean(ConfigurableListableBeanFactory beanFactory, Class<T> type) {
         Map<String, T> beans = beanFactory.getBeansOfType(type);
         if (beans.isEmpty()) {

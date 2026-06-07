@@ -8,6 +8,7 @@ import org.apache.dubbo.spring.boot.annotation.DubboService;
 import org.apache.dubbo.spring.boot.beans.factory.annotation.ReferenceAnnotationBeanPostProcessor;
 import org.apache.dubbo.spring.boot.beans.factory.annotation.ServiceAnnotationPostProcessor;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -29,24 +30,30 @@ public class DubboAutoConfiguration {
 
     /**
      * 从 dubbo.application.* 配置创建 ApplicationConfig Bean。
+     * 用户可自定义同类型 Bean 覆盖。
      */
     @Bean
+    @ConditionalOnMissingBean
     public ApplicationConfig applicationConfig(DubboConfigurationProperties properties) {
         return properties.toApplicationConfig();
     }
 
     /**
      * 从 dubbo.registry.* 配置创建 RegistryConfig Bean。
+     * 用户可自定义同类型 Bean 覆盖。
      */
     @Bean
+    @ConditionalOnMissingBean
     public RegistryConfig registryConfig(DubboConfigurationProperties properties) {
         return properties.toRegistryConfig();
     }
 
     /**
      * 从 dubbo.protocol.* 配置创建 ProtocolConfig Bean。
+     * 用户可自定义同类型 Bean 覆盖。
      */
     @Bean
+    @ConditionalOnMissingBean
     public ProtocolConfig protocolConfig(DubboConfigurationProperties properties) {
         return properties.toProtocolConfig();
     }

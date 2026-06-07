@@ -82,7 +82,7 @@ public class DubboConfigurationProperties {
         if (protocol.getName() != null) {
             config.setName(protocol.getName());
         }
-        if (protocol.getPort() > 0) {
+        if (protocol.getPort() >= 0) {
             config.setPort(protocol.getPort());
         }
         return config;
@@ -136,8 +136,8 @@ public class DubboConfigurationProperties {
     public static class Protocol {
         /** 协议名称，默认 dubbo */
         private String name;
-        /** 服务端口，默认 20880 */
-        private int port;
+        /** 服务端口，-1 表示未配置（使用 ProtocolConfig 默认值 20880），0 表示随机端口 */
+        private int port = -1;
 
         public String getName() {
             return name;

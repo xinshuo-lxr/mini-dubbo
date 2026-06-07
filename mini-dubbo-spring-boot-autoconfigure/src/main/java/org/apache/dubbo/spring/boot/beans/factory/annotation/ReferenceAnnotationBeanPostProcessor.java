@@ -54,15 +54,11 @@ public class ReferenceAnnotationBeanPostProcessor implements InstantiationAwareB
 
     /**
      * 扫描 Bean 中所有 @DubboReference 标注的字段，注入代理对象。
+     * 注意：此方法在 populateBeans 阶段执行，早于 AOP 代理创建，因此 bean 一定是原始对象。
      */
     @Override
     public PropertyValues postProcessProperties(PropertyValues pvs, Object bean, String beanName) throws BeansException {
-        Class<?> beanClass = bean.getClass();
-        // 跳过 JDK 代理类，获取目标类
-        if (beanClass.getName().contains("$$")) {
-            beanClass = beanClass.getSuperclass();
-        }
-        injectDubboReferences(bean, beanClass);
+        injectDubboReferences(bean, bean.getClass());
         return pvs;
     }
 
