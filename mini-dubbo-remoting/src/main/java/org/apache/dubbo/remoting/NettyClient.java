@@ -2,7 +2,6 @@ package org.apache.dubbo.remoting;
 
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
-import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -16,16 +15,8 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.TimeUnit;
-
 /**
- * Netty 客户端 — Consumer 端连接 Provider，发送 RPC 请求。
- *
- * Pipeline：
- *   Encoder（Request → ByteBuf）→ Decoder（ByteBuf → Response）→ ClientHandler（匹配 Future）
+ * Netty 客户端 — 连接 Provider，发送 RPC 请求。
  *
  * 对应 Dubbo 源码：org.apache.dubbo.remoting.transport.netty4.NettyClient
  */
@@ -35,11 +26,8 @@ public class NettyClient {
 
     private final String host;
     private final int port;
-    private volatile Channel channel;
+    private volatile io.netty.channel.Channel rawChannel;
     private EventLoopGroup group;
-
-    /** 未完成的请求：requestId → CompletableFuture */
-    private final ConcurrentMap<Long, CompletableFuture<Response>> pendingRequests = new ConcurrentHashMap<>();
 
     public NettyClient(String host, int port) {
         this.host = host;
@@ -58,45 +46,37 @@ public class NettyClient {
                                 .addLast("frameDecoder", new DubboFrameDecoder())
                                 .addLast("encoder", new RequestEncoder())
                                 .addLast("decoder", new ResponseDecoder())
-                                .addLast("handler", new ClientHandler(pendingRequests));
+                                .addLast("handler", new ClientHandler());
                     }
                 });
 
         ChannelFuture future = bootstrap.connect(host, port).sync();
-        this.channel = future.channel();
+        this.rawChannel = future.channel();
         logger.info("Netty Client connected to " + host + ":" + port);
     }
 
     /**
-     * 发送请求并等待响应
+     * 获取包装后的 Channel（供 HeaderExchangeChannel 使用）
      */
-    public Response send(Request request, int timeout) {
-        CompletableFuture<Response> future = new CompletableFuture<>();
-        pendingRequests.put(request.getId(), future);
-
-        try {
-            channel.writeAndFlush(request);
-            return future.get(timeout, TimeUnit.MILLISECONDS);
-        } catch (Exception e) {
-            pendingRequests.remove(request.getId());
-            throw new RuntimeException("Failed to send request: " + e.getMessage(), e);
-        }
+    public NettyChannel getChannel() {
+        return NettyChannel.getOrAdd(rawChannel);
     }
 
     public void close() {
-        if (channel != null) channel.close();
-        if (group != null) group.shutdownGracefully();
-        // 清理所有 pending 请求
-        for (CompletableFuture<Response> future : pendingRequests.values()) {
-            future.completeExceptionally(new RuntimeException("Channel closed"));
+        if (rawChannel != null) {
+            NettyChannel nettyChannel = NettyChannel.getOrAdd(rawChannel);
+            if (nettyChannel != null) {
+                DefaultFuture.closeChannel(nettyChannel);
+                NettyChannel.remove(rawChannel);
+            }
+            rawChannel.close();
         }
-        pendingRequests.clear();
+        if (group != null) group.shutdownGracefully();
         logger.info("Netty Client closed");
     }
 
-    /**
-     * 编码器：Request → ByteBuf
-     */
+    // ==================== 编解码器 ====================
+
     private static class RequestEncoder extends ChannelOutboundHandlerAdapter {
         @Override
         public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
@@ -110,9 +90,6 @@ public class NettyClient {
         }
     }
 
-    /**
-     * 解码器：ByteBuf → Response
-     */
     private static class ResponseDecoder extends ChannelInboundHandlerAdapter {
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
@@ -124,9 +101,7 @@ public class NettyClient {
             ByteBuf buf = (ByteBuf) msg;
             try {
                 DubboCodec.Header header = DubboCodec.decodeHeader(buf);
-                if (header == null) {
-                    return;
-                }
+                if (header == null) return;
 
                 if (!header.isResponse()) {
                     throw new RuntimeException("Expected response but got type: " + header.getType());
@@ -154,37 +129,27 @@ public class NettyClient {
     }
 
     /**
-     * 业务处理器：匹配 Response 和 Future
+     * 业务处理器 — 响应到达时，通过 DefaultFuture.received() 匹配 ID
      */
     private static class ClientHandler extends ChannelInboundHandlerAdapter {
-        private final ConcurrentMap<Long, CompletableFuture<Response>> pendingRequests;
-
-        public ClientHandler(ConcurrentMap<Long, CompletableFuture<Response>> pendingRequests) {
-            this.pendingRequests = pendingRequests;
-        }
-
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
             if (msg instanceof Response) {
                 Response response = (Response) msg;
-                CompletableFuture<Response> future = pendingRequests.remove(response.getId());
-                if (future != null) {
-                    if (response.getErrorMsg() != null) {
-                        future.complete(response);
-                    } else {
-                        future.complete(response);
-                    }
-                }
+                // 通过 NettyChannel 查找包装器，然后交给 DefaultFuture 匹配
+                NettyChannel channel = NettyChannel.getOrAdd(ctx.channel());
+                DefaultFuture.received(channel, response);
             }
         }
 
         @Override
         public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-            // 连接断开时，fail 所有 pending 请求
-            for (CompletableFuture<Response> future : pendingRequests.values()) {
-                future.completeExceptionally(new RuntimeException("Channel disconnected"));
+            // 连接断开时，fail 所有该 channel 上的 pending future
+            NettyChannel channel = NettyChannel.getOrAdd(ctx.channel());
+            if (channel != null) {
+                DefaultFuture.closeChannel(channel);
+                NettyChannel.remove(ctx.channel());
             }
-            pendingRequests.clear();
             logger.warn("Channel disconnected: " + ctx.channel().remoteAddress());
             super.channelInactive(ctx);
         }

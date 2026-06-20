@@ -3,8 +3,11 @@ package org.apache.dubbo.rpc.protocol;
 import org.apache.dubbo.common.URL;
 import org.apache.dubbo.remoting.NettyClient;
 import org.apache.dubbo.remoting.NettyServer;
+import org.apache.dubbo.remoting.NettyChannel;
 import org.apache.dubbo.remoting.Request;
 import org.apache.dubbo.remoting.Response;
+import org.apache.dubbo.remoting.exchange.ExchangeChannel;
+import org.apache.dubbo.remoting.exchange.HeaderExchangeChannel;
 import org.apache.dubbo.rpc.AppResponse;
 import org.apache.dubbo.rpc.Exporter;
 import org.apache.dubbo.rpc.Invocation;
@@ -27,7 +30,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * refer(): Consumer 端
  *   → 创建 NettyClient 连接到 Provider
- *   → 返回 DubboInvoker（持有 NettyClient）
+ *   → 包装为 ExchangeChannel（HeaderExchangeChannel → NettyChannel → Netty Channel）
+ *   → 返回 DubboInvoker（持有 ExchangeChannel）
  *
  * 对应 Dubbo 源码：org.apache.dubbo.rpc.protocol.dubbo.DubboProtocol
  */
@@ -99,7 +103,10 @@ public class DubboProtocol implements Protocol {
             }
         }
 
-        return new DubboInvoker<>(type, url, client);
+        // 包装为分层结构：NettyClient → NettyChannel → HeaderExchangeChannel
+        NettyChannel nettyChannel = client.getChannel();
+        ExchangeChannel exchangeChannel = new HeaderExchangeChannel(nettyChannel);
+        return new DubboInvoker<>(type, url, exchangeChannel);
     }
 
     /**
